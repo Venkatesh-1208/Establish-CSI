@@ -1,0 +1,47 @@
+name: CI Validate Baseline & Guardrails
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  python-tests:
+    name: Python Parser & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+  terraform-validate:
+    name: Terraform Format, Validate & Audit-Only Guardrail
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.6.0"
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive
+
+      - name: Terraform init (backend=false) & validate
+        run: |
+          terraform init -backend=false
+          terraform validate
+
+      - name: Enforce Phase 1/2 Audit-Only Guardrail (block Deny/Modify/DeployIfNotExists)
+        shell: bash
+        run: |
+          if grep -rnE '"(Deny|Modify|DeployIfNotExists)"' environments/ generated/; then
+            echo "ERROR: Preventive policy effect found in Phase 1/2 config. Only Audit/AuditIfNotExists/Disabled are permitted."
+            exit 1
+          fi
+          echo "Audit-only guardrail passed."

@@ -1,0 +1,9 @@
+management_group_id       = "mg-sandbox-replace-me"
+initiative_name           = "cis-combined-l1-audit-sandbox"
+initiative_display_name   = "CIS Combined L1 Baseline (Sandbox Audit Dry-Run)"
+assignment_name           = "cis-l1-audit-sbx"
+assignment_location       = "westeurope"
+enable_assignment         = true
+enforce_policy_assignment = true
+audit_effect_override     = "Audit"
+not_scopes                = []

@@ -1,0 +1,28 @@
+# Local Terraform & Python artifacts
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Phase 2 exported compliance reports (contain tenant/subscription IDs)
+exports/
+*.local.tfvars
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
