@@ -58,6 +58,30 @@ SAMPLE_BENCHMARK = {
             ],
         },
         {
+            "Id": "5.1.1",
+            "Description": "Ensure security defaults is Enabled in Entra ID",
+            "Attributes": [
+                {
+                    "Section": "5 Identity Services",
+                    "Profile": "Level 1",
+                    "AssessmentStatus": "Automated",
+                    "AuditProcedure": "",
+                }
+            ],
+        },
+        {
+            "Id": "9.1.1",
+            "Description": "Ensure Soft Delete for Azure File Shares is Enabled",
+            "Attributes": [
+                {
+                    "Section": "9 Storage Services",
+                    "Profile": "Level 1",
+                    "AssessmentStatus": "Automated",
+                    "AuditProcedure": "",
+                }
+            ],
+        },
+        {
             "Id": "3.1.1",
             "Description": "Level 2 control should be excluded",
             "Attributes": [
@@ -74,17 +98,19 @@ SAMPLE_BENCHMARK = {
 
 
 class TestParseCisV6(unittest.TestCase):
-    def test_filters_level2_and_flags_duplicates_and_mismatches(self) -> None:
+    def test_filters_level2_and_classifies_controls(self) -> None:
         rows, l2_count = parse_benchmark(SAMPLE_BENCHMARK)
         self.assertEqual(l2_count, 1)
-        self.assertEqual(len(rows), 3)
+        self.assertEqual(len(rows), 5)
 
         by_id = {r["CIS_Recommendation_ID"]: r for r in rows}
         self.assertIn("22730e10-96f6-4aac-ad84-9383d35b5917 (x2)", by_id["7.1"]["Duplicate_Policy_Flag"])
-        self.assertEqual(by_id["6.1.2.9"]["Mapping_Status"], "Mismatch_Needs_Fix")
-        self.assertIn("MISMATCH:", by_id["6.1.2.9"]["Audit_Notes"])
+        self.assertEqual(by_id["7.1"]["Mapping_Status"], "Standard_Builtin_Policy")
+        self.assertEqual(by_id["6.1.2.9"]["Mapping_Status"], "Mismatch_Verify_Source")
+        self.assertEqual(by_id["5.1.1"]["Mapping_Status"], "Non_Policy_Control")
+        self.assertEqual(by_id["9.1.1"]["Mapping_Status"], "Custom_Policy_Candidate_Or_Lookup")
 
-    def test_run_pipeline_generates_artifacts_without_mismatches_in_tfvars(self) -> None:
+    def test_run_pipeline_splits_custom_candidates_and_non_policy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             input_file = root / "benchmarks/CIS Azure 6.0.json"
@@ -92,9 +118,14 @@ class TestParseCisV6(unittest.TestCase):
             input_file.write_text(json.dumps(SAMPLE_BENCHMARK), encoding="utf-8")
 
             stats = run_pipeline(input_file, root)
-            self.assertEqual(stats["level1"], 3)
+            self.assertEqual(stats["level1"], 5)
             self.assertEqual(stats["level2"], 1)
-            self.assertEqual(stats["unique_valid_policies"], 1)
+            self.assertEqual(stats["unique_builtin_policies"], 1)
+            self.assertEqual(stats["custom_policy_candidates"], 2)
+            self.assertEqual(stats["non_policy_controls"], 1)
+
+            self.assertTrue((root / "catalog/custom_policy_candidates.csv").exists())
+            self.assertTrue((root / "catalog/non_policy_control_register.csv").exists())
 
             tfvars_path = root / "infra/terraform/generated/policy_mappings.auto.tfvars.json"
             tfvars = json.loads(tfvars_path.read_text(encoding="utf-8"))

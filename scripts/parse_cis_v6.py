@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Parse CIS Microsoft Azure Foundations Benchmark v6.0.0 JSON into Phase 1 matrices.
 
-Outputs:
-- catalog/cis_v6_level1_traceability_matrix.csv
-- catalog/cis_combined_l1_catalogue.csv (deduplicated by Azure Policy ID where shared)
-- catalog/non_policy_control_register.csv
-- catalog/service_applicability_matrix.csv
-- infra/terraform/generated/policy_mappings.auto.tfvars.json
+Aligned with Architecture decisions:
+- Start with Azure Built-in (Standard) Policies only in Audit/AuditIfNotExists mode.
+- Identify controls needing Custom Policies -> catalog/custom_policy_candidates.csv.
+- List Non-Policy controls (Entra ID, manual reviews, etc.) -> catalog/non_policy_control_register.csv.
+- Emit one combined policy mapping -> infra/terraform/generated/policy_mappings.auto.tfvars.json.
 """
 
 from __future__ import annotations
@@ -20,20 +19,40 @@ from pathlib import Path
 from typing import Any
 
 # Known Policy ID mismatches in the CIS Azure Foundations v6.0.0 JSON export.
-# These must NOT be auto-included in Terraform until verified/replaced in Azure.
+# Cross-check against the official CIS source file before mapping.
 KNOWN_POLICY_MISMATCHES: dict[str, str] = {
     "6.1.1.2": (
         "MISMATCH: Cited Policy IDs audit Activity Log Alerts, not Subscription "
-        "Diagnostic Setting categories. Verify built-in Diagnostic policy."
+        "Diagnostic Setting categories. Cross-check official CIS source file."
     ),
     "6.1.2.9": (
         "MISMATCH: Cited Policy ID (1513498c...) audits Public IP Resource Logs, "
-        "not Activity Log Alerts for Public IP write."
+        "not Activity Log Alerts for Public IP write. Cross-check CIS source file."
     ),
     "6.1.2.10": (
         "MISMATCH: Cited Policy ID (1513498c...) audits Public IP Resource Logs, "
-        "not Activity Log Alerts for Public IP delete."
+        "not Activity Log Alerts for Public IP delete. Cross-check CIS source file."
     ),
+}
+
+# Controls in CIS Foundations v6.0.0 that are true Non-Policy controls
+# (Entra ID tenant settings, Databricks internal workspace config, periodic reviews, etc.).
+TRUE_NON_POLICY_IDS: set[str] = {
+    "2.1.4",
+    "2.1.5",
+    "2.1.6",
+    "2.1.12",
+    "5.1.1",
+    "5.1.2",
+    "5.1.3",
+    "5.1.4",
+    "5.3.1",
+    "5.3.3",
+    "5.3.4",
+    "5.3.6",
+    "5.3.7",
+    "7.7",
+    "8.1.11",
 }
 
 POLICY_PATTERN = re.compile(
@@ -52,7 +71,7 @@ SECTION_TO_AREA: dict[str, str] = {
 }
 
 SECTION_TO_PLATFORM_SCOPE: dict[str, str] = {
-    "2 Analytics Services": "Shared Services (if Databricks deployed)",
+    "2 Analytics Services": "Shared Services / Combined Baseline",
     "3 Compute Services": "Platform-managed compute",
     "5 Identity Services": "Management / Tenant Identity",
     "6 Management and Governance Services": "Central monitoring and logging / Management",
@@ -72,6 +91,17 @@ def extract_policies(audit_procedure: str) -> list[tuple[str, str]]:
             seen.add(pid_lower)
             extracted.append((pid_lower, pname.strip() if pname else ""))
     return extracted
+
+
+def classify_mapping_status(control_id: str, policy_ids: list[str]) -> str:
+    """Classify control as built-in mapped, mismatch, custom candidate, or non-policy."""
+    if control_id in KNOWN_POLICY_MISMATCHES:
+        return "Mismatch_Verify_Source"
+    if policy_ids:
+        return "Standard_Builtin_Policy"
+    if control_id in TRUE_NON_POLICY_IDS:
+        return "Non_Policy_Control"
+    return "Custom_Policy_Candidate_Or_Lookup"
 
 
 def parse_benchmark(data: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
@@ -99,6 +129,7 @@ def parse_benchmark(data: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
         policies = extract_policies(audit_proc)
         policy_ids = [p[0] for p in policies]
         policy_names = [p[1] for p in policies if p[1]]
+        mapping_status = classify_mapping_status(control_id, policy_ids)
 
         rows.append(
             {
@@ -115,11 +146,7 @@ def parse_benchmark(data: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
                 "Policy_IDs": "; ".join(policy_ids),
                 "Policy_Names": "; ".join(policy_names),
                 "Policy_Count": len(policy_ids),
-                "Mapping_Status": (
-                    "Mismatch_Needs_Fix"
-                    if control_id in KNOWN_POLICY_MISMATCHES
-                    else ("Has_Policy_Ref" if policy_ids else "Needs_Lookup_Or_NonPolicy")
-                ),
+                "Mapping_Status": mapping_status,
                 "Duplicate_Policy_Flag": "",
                 "Audit_Notes": KNOWN_POLICY_MISMATCHES.get(control_id, ""),
                 "_policies": policies,
@@ -154,7 +181,7 @@ def build_consolidated_catalogue(rows: list[dict[str, Any]]) -> list[dict[str, A
     unmapped_rows: list[dict[str, Any]] = []
 
     for row in rows:
-        if row["Mapping_Status"] == "Has_Policy_Ref":
+        if row["Mapping_Status"] == "Standard_Builtin_Policy":
             for pid, pname in row["_policies"]:
                 pid_to_controls[pid].append({"row": row, "policy_name": pname})
         else:
@@ -195,7 +222,7 @@ def build_consolidated_catalogue(rows: list[dict[str, Any]]) -> list[dict[str, A
                 "Consolidated_Count": 1,
                 "Service_Areas": row["Platform_Service_Area"],
                 "Summary": row["Description"],
-                "Target_Audit_Effect": "Non-Policy / Verify Built-in",
+                "Target_Audit_Effect": "Non-Policy / Custom Candidate",
             }
         )
         idx += 1
@@ -204,10 +231,10 @@ def build_consolidated_catalogue(rows: list[dict[str, Any]]) -> list[dict[str, A
 
 
 def build_terraform_tfvars(rows: list[dict[str, Any]], output_path: Path) -> None:
-    """Emit Terraform auto.tfvars.json for unique valid Audit-ready Policy IDs."""
+    """Emit Terraform auto.tfvars.json for unique valid Standard Built-in Policy IDs."""
     seen: dict[str, dict[str, Any]] = {}
     for row in rows:
-        if row["Mapping_Status"] != "Has_Policy_Ref":
+        if row["Mapping_Status"] != "Standard_Builtin_Policy":
             continue
         cis_id = row["CIS_Recommendation_ID"]
         for pid, pname in row["_policies"]:
@@ -263,8 +290,15 @@ def run_pipeline(input_path: Path, repo_root: Path) -> dict[str, int]:
         list(consolidated[0].keys()) if consolidated else [],
     )
 
-    non_policy = [r for r in rows if r["Mapping_Status"] != "Has_Policy_Ref"]
+    non_policy = [r for r in rows if r["Mapping_Status"] == "Non_Policy_Control"]
     write_csv(repo_root / "catalog/non_policy_control_register.csv", non_policy, trace_fields)
+
+    custom_candidates = [
+        r
+        for r in rows
+        if r["Mapping_Status"] in {"Custom_Policy_Candidate_Or_Lookup", "Mismatch_Verify_Source"}
+    ]
+    write_csv(repo_root / "catalog/custom_policy_candidates.csv", custom_candidates, trace_fields)
 
     applicability_fields = [
         "Internal_Control_ID",
@@ -287,15 +321,16 @@ def run_pipeline(input_path: Path, repo_root: Path) -> dict[str, int]:
     unique_valid_pids = {
         pid
         for row in rows
-        if row["Mapping_Status"] == "Has_Policy_Ref"
+        if row["Mapping_Status"] == "Standard_Builtin_Policy"
         for pid, _ in row["_policies"]
     }
     return {
         "total": len(rows) + l2_count,
         "level1": len(rows),
         "level2": l2_count,
-        "unique_valid_policies": len(unique_valid_pids),
-        "non_policy_or_lookup": len(non_policy),
+        "unique_builtin_policies": len(unique_valid_pids),
+        "custom_policy_candidates": len(custom_candidates),
+        "non_policy_controls": len(non_policy),
     }
 
 

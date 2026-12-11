@@ -1,8 +1,13 @@
-# Establish CIS Level 1 Security Baseline (Phase 1 & Phase 2)
+# Establish CIS Level 1 Security Baseline (Phase 1 & Phase 2 Toolkit)
 
-This repository implements **Phase 1 (Build Combined CIS Level 1 Baseline)** and **Phase 2 (Platform Audit & GAP Analysis)** of the Azure CIS Baseline Transition Plan.
+This repository is the **benchmark-parsing, policy-validation, and Phase 2 compliance-export toolkit** for **Phase 1 (Build Combined CIS Level 1 Baseline)** and **Phase 2 (Platform Audit & GAP Analysis)**.
 
-> **Guardrail:** All Policy-as-Code definitions and assignments in this repo strictly enforce **`Audit` / `AuditIfNotExists` / `Disabled`** effects only. Preventive effects (`Deny`, `Modify`, `DeployIfNotExists`) are blocked by Terraform variable validation and CI checks until Phase 6.
+> **Architecture Alignment (Confirmed):**
+> - **Start with Standard (Built-in) Azure Policies only** in `Audit` / `AuditIfNotExists` mode, and generate a list of **Custom Policy Candidates** (`catalog/custom_policy_candidates.csv`) where built-ins don't exist.
+> - **One single Combined Policy Initiative** covering all 4 CIS benchmarks (including Databricks).
+> - **AKS Azure Policy Add-on & VM Guest Configuration** are already enabled in Platform.
+> - **Non-Policy Controls** are listed in `catalog/non_policy_control_register.csv` (no extra custom audit scripts needed in Phase 2).
+> - **Production Deployment Repo:** The final Terraform Policy Initiative & Platform Assignment are deployed through the existing **`management` repository under `platform/`** using your existing policy/initiative folders and pipeline.
 
 ---
 
@@ -10,23 +15,24 @@ This repository implements **Phase 1 (Build Combined CIS Level 1 Baseline)** and
 
 ```text
 Establish-CSI/
-├── benchmarks/                     # Drop official CIS exports here (v6.0 JSON + Compute/AKS/DB v2.0)
-├── catalog/                        # Generated CIS L1 traceability, applicability, & non-policy matrices
+├── benchmarks/                     # Drop official CIS exports & source files here
+├── catalog/                        # Generated L1 traceability, custom-policy candidates & non-policy register
 ├── docs/
+│   ├── architecture-decisions.md   # Confirmed Architecture answers & rules
 │   ├── transition-plan.md          # Full 8-phase CIS transition plan reference
 │   └── jira-tasks-breakdown.md     # 10 JIRA tasks (21 person-days) with step-by-step details
-├── infra/terraform/                # Azure Policy Initiative & Platform Management Group Assignment (IaC)
+├── infra/terraform/                # Reference Audit-only Terraform Initiative (mirror into management/platform/)
 │   ├── environments/               # Example tfvars for Sandbox (Phase 1 gate) & Platform (Phase 2)
-│   └── generated/                  # Auto-generated policy mapping tfvars from Python catalog builder
+│   └── generated/                  # Auto-generated policy mapping tfvars from Python parser
 ├── scripts/
 │   ├── parse_cis_v6.py             # Parses CIS Foundations v6.0.0 JSON -> CSV matrices + tfvars
 │   ├── Validate-BuiltinPolicies.ps1# Verifies Policy IDs against live Azure tenant & Audit support
 │   └── Export-PlatformCompliance.ps1# Phase 2 ARG export joined with CIS traceability IDs for GAP triage
 ├── tests/
-│   └── test_parse_cis_v6.py        # Unit tests for CIS parser & duplicate/mismatch detection
+│   └── test_parse_cis_v6.py        # Unit tests for CIS parser & classification
 └── .github/workflows/
     ├── ci-validate.yml             # PR checks: Python tests, Terraform fmt/validate, no-Deny guardrail
-    └── deploy-audit-baseline.yml   # Controlled Audit-mode deployment to Sandbox / Platform MG
+    └── deploy-audit-baseline.yml   # Reference workflow (actual deployment uses management repo pipeline)
 ```
 
 ---
@@ -35,58 +41,46 @@ Establish-CSI/
 
 ### Prerequisites
 * **CLI Tools:** Python 3.11+, Terraform >= 1.6, Azure CLI (`az`), PowerShell 7 + `Az` & `Az.ResourceGraph` modules.
-* **Azure Permissions:** `Resource Policy Contributor` (or custom Policy-as-Code SPN) at the Sandbox and Platform Management Group scopes; `Reader` on Platform subscriptions for compliance queries.
-* **Platform Readiness:** Ensure **Azure Policy Add-on** is enabled on Platform AKS clusters before Phase 2 compliance collection.
+* **Azure Permissions:** `Resource Policy Contributor` at Sandbox/Platform Management Groups; `Reader` on Platform subscriptions.
+* **Repos:** This toolkit repo (`Establish-CSI`) + your organization's **`management` repo** (`platform/` folder).
 
 ### Phase 1: Build Combined Baseline
-1. **Place CIS Benchmark Exports** in `benchmarks/`:
-   * `CIS Azure 6.0.json` (Foundations v6.0.0 — 127 total controls → **74 Level 1** in scope).
-   * Add exports for **Compute Services v2.0**, **AKS v2.0**, and **Database Services v2.0** when retrieved from CIS Workbench.
-2. **Generate Traceability & Applicability Matrices:**
+1. **Download CIS Files from JIRA** into `benchmarks/`:
+   * `CIS Azure 6.0.json` + official CIS source file (to verify `6.1.1.2`, `6.1.2.9`, `6.1.2.10`).
+   * **Compute Services v2.0**, **AKS v2.0**, and **Database Services v2.0** attachments.
+2. **Generate Matrices & Custom-Policy Candidate List:**
    ```bash
    python scripts/parse_cis_v6.py --input "benchmarks/CIS Azure 6.0.json"
    ```
-   This updates:
-   * `catalog/cis_v6_level1_traceability_matrix.csv`
-   * `catalog/cis_combined_l1_catalogue.csv`
-   * `catalog/non_policy_control_register.csv`
+   This generates:
+   * `catalog/cis_v6_level1_traceability_matrix.csv` (all 74 L1 controls)
+   * `catalog/cis_combined_l1_catalogue.csv` (deduplicated)
+   * `catalog/custom_policy_candidates.csv` (**list of controls needing built-in lookup or future custom policies**)
+   * `catalog/non_policy_control_register.csv` (**non-Policy controls just listed**)
    * `catalog/service_applicability_matrix.csv`
    * `infra/terraform/generated/policy_mappings.auto.tfvars.json`
-3. **Validate Policy IDs against Live Azure Tenant:**
+3. **Validate Built-in Policy IDs Against Live Azure Tenant:**
    ```powershell
    ./scripts/Validate-BuiltinPolicies.ps1 -InputCsv "./catalog/cis_v6_level1_traceability_matrix.csv"
    ```
-   Confirm every built-in GUID exists, is not deprecated, supports `Audit`/`AuditIfNotExists`, and resolve any flagged mismatches (such as `6.1.1.2`, `6.1.2.9`, `6.1.2.10` in the CIS v6.0 JSON).
-4. **Deploy to Sandbox (Phase 1 Exit Gate):**
-   ```bash
-   cd infra/terraform
-   terraform init
-   terraform plan -var-file="environments/sandbox.tfvars.example"
-   terraform apply -var-file="environments/sandbox.tfvars.example"
-   ```
-   Verify the Initiative deploys cleanly with **zero preventive effects**.
+   Verify every Built-in Policy ID exists, is not deprecated, and supports `Audit`/`AuditIfNotExists`.
+4. **Add Single Combined Initiative to `management` Repo (`platform/`):**
+   * Copy the validated built-in policy list into your **`management` repo under `platform/`** (following its existing policy/initiative folder structure).
+   * Deploy to **Sandbox/Test** first via the `management` repo pipeline and verify **zero preventive effects** (**Phase 1 Exit Gate**).
 
 ### Phase 2: Platform Audit & GAP Analysis
-5. **Assign Baseline to Platform Management Group:**
-   Update `environments/platform.tfvars.example` with your real Platform Management Group ID and apply via CI/CD (`deploy-audit-baseline.yml`) or `terraform apply`.
-6. **Trigger Evaluation & Wait 24 Hours:**
+5. **Assign Baseline to Platform via `management` Repo Pipeline:**
+   Deploy the single Audit-only Initiative to the Platform Management Group, trigger evaluation, and wait **24 hours**:
    ```bash
    az policy state trigger-scan --management-group "<platform-mg-id>"
    ```
-   Allow 24 hours for `AuditIfNotExists` and AKS Gatekeeper evaluations to complete.
-7. **Export Compliance Results for GAP Triage:**
+6. **Export Compliance Results for GAP Triage:**
    ```powershell
    ./scripts/Export-PlatformCompliance.ps1 `
      -ManagementGroupId "<platform-mg-id>" `
-     -AssignmentName "cis-l1-audit-platform" `
+     -AssignmentName "<your-platform-assignment-name>" `
      -TraceabilityCsv "./catalog/cis_v6_level1_traceability_matrix.csv" `
      -OutputCsv "./exports/platform_gap_analysis.csv"
    ```
-8. **Run Multi-Team Triage & Create Remediation Backlog:**
-   Classify every non-compliant row in `platform_gap_analysis.csv` as:
-   * `Genuine configuration gap` (create prioritized Phase 5 remediation item; flag if caused by Phase 4 IaC module default)
-   * `Policy/configuration issue` (fix in baseline before Phase 3 Landing Zone Audit)
-   * `False positive`
-   * `Not applicable`
-   * `Architectural exception`
-9. **Phase 2 Exit Sign-Off:** Review the validated baseline and prioritized Platform Remediation Backlog with the Platform Product Owner and Security Architecture before advancing to Phase 3 (Landing Zone Audit).
+7. **Run Multi-Team Triage & Create Remediation Backlog:**
+   Classify every non-compliant row (`Genuine configuration gap`, `Policy/configuration issue`, `False positive`, `Not applicable`, `Architectural exception`), create prioritized remediation tickets for Phase 5, and obtain Phase 2 sign-off before Phase 3 (Landing Zone Audit).
