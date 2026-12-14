@@ -6,7 +6,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
-    [string]$InputCsv = "./catalog/cis_v6_level1_traceability_matrix.csv",
+    [string]$InputCsv = "./catalog/combined_l1_traceability_matrix.csv",
 
     [Parameter(Mandatory = $false)]
     [string]$OutputCsv = "./catalog/policy_validation_report.csv"
@@ -16,7 +16,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 if (-not (Test-Path $InputCsv)) {
-    throw "Traceability CSV not found at '$InputCsv'. Run scripts/parse_cis_v6.py first."
+    throw "Traceability CSV not found at '$InputCsv'. Run scripts/merge_all_benchmarks.py first."
 }
 
 $rows = Import-Csv -Path $InputCsv
@@ -37,33 +37,43 @@ foreach ($row in $rows) {
         continue
     }
 
-    $pids = $row.Policy_IDs -split ";" | ForEach-Object { $_.Trim() } | Where-Object { $_ }
-    foreach ($pid in $pids) {
+    $policyIds = $row.Policy_IDs -split ";" | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+    foreach ($policyId in $policyIds) {
         try {
-            $def = Get-AzPolicyDefinition -Id "/providers/Microsoft.Authorization/policyDefinitions/$pid" -ErrorAction Stop
-            $props = $def.Properties
-            $isDeprecated = [bool]$props.Metadata.deprecated
-            $effectParam = $props.Parameters.effect
-            $allowedEffects = if ($effectParam -and $effectParam.allowedValues) {
+            $def = Get-AzPolicyDefinition -Id "/providers/Microsoft.Authorization/policyDefinitions/$policyId" -ErrorAction Stop
+            $props = if (($def.PSObject.Properties.Name -contains "Properties") -and $def.Properties) { $def.Properties } else { $def }
+
+            $isDeprecated = $false
+            if (($props.PSObject.Properties.Name -contains "Metadata") -and $props.Metadata) {
+                if ($props.Metadata.PSObject.Properties.Name -contains "deprecated") {
+                    $isDeprecated = [bool]$props.Metadata.deprecated
+                }
+            }
+
+            $paramsObj = if ($props.PSObject.Properties.Name -contains "Parameters") { $props.Parameters } else { $null }
+            $effectParam = if ($paramsObj -and ($paramsObj.PSObject.Properties.Name -contains "effect")) { $paramsObj.effect } else { $null }
+
+            $hasAllowedEffects = $effectParam -and ($effectParam.PSObject.Properties.Name -contains "allowedValues") -and $effectParam.allowedValues
+            $allowedEffects = if ($hasAllowedEffects) {
                 ($effectParam.allowedValues -join ", ")
             } else {
                 "Fixed / No effect param"
             }
 
-            $auditSupported = if ($effectParam -and $effectParam.allowedValues) {
+            $auditSupported = if ($hasAllowedEffects) {
                 ($effectParam.allowedValues -contains "Audit") -or ($effectParam.allowedValues -contains "AuditIfNotExists")
             } else {
                 $true
             }
 
             $otherParams = @()
-            if ($props.Parameters) {
-                $otherParams = $props.Parameters.PSObject.Properties.Name | Where-Object { $_ -ne "effect" }
+            if ($paramsObj) {
+                $otherParams = $paramsObj.PSObject.Properties.Name | Where-Object { $_ -ne "effect" }
             }
 
             $results.Add([pscustomobject]@{
                 CIS_ID          = $row.CIS_Recommendation_ID
-                Policy_ID       = $pid
+                Policy_ID       = $policyId
                 Azure_Name      = $props.DisplayName
                 Deprecated      = $isDeprecated
                 Allowed_Effects = $allowedEffects
@@ -75,7 +85,7 @@ foreach ($row in $rows) {
         catch {
             $results.Add([pscustomobject]@{
                 CIS_ID          = $row.CIS_Recommendation_ID
-                Policy_ID       = $pid
+                Policy_ID       = $policyId
                 Azure_Name      = "NOT FOUND"
                 Deprecated      = "Unknown"
                 Allowed_Effects = "Unknown"
@@ -89,4 +99,6 @@ foreach ($row in $rows) {
 
 $results | Export-Csv -Path $OutputCsv -NoTypeInformation -Encoding UTF8
 Write-Host "Validation report written to $OutputCsv" -ForegroundColor Green
-$results | Where-Object { $_.Status -notin @("VALID", "Needs_Lookup_Or_NonPolicy") } | Format-Table -AutoSize
+$results | Where-Object {
+    $_.Status -notin @("VALID", "Non_Policy_Control", "Custom_Policy_Candidate_Or_Lookup", "Needs_Lookup_Or_NonPolicy")
+} | Format-Table -AutoSize

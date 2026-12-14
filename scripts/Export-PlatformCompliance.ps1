@@ -12,7 +12,7 @@ param(
     [string]$AssignmentName = "cis-l1-audit-platform",
 
     [Parameter(Mandatory = $false)]
-    [string]$TraceabilityCsv = "./catalog/cis_v6_level1_traceability_matrix.csv",
+    [string]$TraceabilityCsv = "./catalog/combined_l1_traceability_matrix.csv",
 
     [Parameter(Mandatory = $false)]
     [string]$OutputCsv = "./exports/platform_gap_analysis.csv"
@@ -31,11 +31,11 @@ $traceLookup = @{}
 if (Test-Path $TraceabilityCsv) {
     foreach ($row in (Import-Csv -Path $TraceabilityCsv)) {
         if (-not [string]::IsNullOrWhiteSpace($row.Policy_IDs)) {
-            foreach ($pid in ($row.Policy_IDs -split ";" | ForEach-Object { $_.Trim().ToLower() })) {
-                if (-not $traceLookup.ContainsKey($pid)) {
-                    $traceLookup[$pid] = [System.Collections.Generic.List[object]]::new()
+            foreach ($policyGuid in ($row.Policy_IDs -split ";" | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })) {
+                if (-not $traceLookup.ContainsKey($policyGuid)) {
+                    $traceLookup[$policyGuid] = [System.Collections.Generic.List[object]]::new()
                 }
-                $traceLookup[$pid].Add($row)
+                $traceLookup[$policyGuid].Add($row)
             }
         }
     }
