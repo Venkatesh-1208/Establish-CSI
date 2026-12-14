@@ -21,11 +21,18 @@ import argparse
 import csv
 import json
 import re
+import sys
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
+
+# Ensure repo root is on sys.path whether invoked as `python scripts/merge_all_benchmarks.py`
+# or `python -m scripts.merge_all_benchmarks`.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 from scripts.parse_cis_v6 import parse_benchmark, write_csv
 
