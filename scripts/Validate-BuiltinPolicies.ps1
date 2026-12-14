@@ -15,6 +15,29 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+function Get-SafePropNames {
+    param($Obj)
+    if ($null -eq $Obj) { return @() }
+    if ($Obj -is [System.Collections.IDictionary]) {
+        return @($Obj.Keys | ForEach-Object { [string]$_ })
+    }
+    return @($Obj.PSObject.Properties | ForEach-Object { $_.Name })
+}
+
+function Get-SafePropValue {
+    param($Obj, [string]$PropName)
+    if ($null -eq $Obj) { return $null }
+    if ($Obj -is [System.Collections.IDictionary]) {
+        foreach ($k in $Obj.Keys) {
+            if ([string]$k -ieq $PropName) { return $Obj[$k] }
+        }
+        return $null
+    }
+    $prop = $Obj.PSObject.Properties | Where-Object { $_.Name -ieq $PropName } | Select-Object -First 1
+    if ($prop) { return $prop.Value }
+    return $null
+}
+
 if (-not (Test-Path $InputCsv)) {
     throw "Traceability CSV not found at '$InputCsv'. Run scripts/merge_all_benchmarks.py first."
 }
@@ -27,12 +50,18 @@ $builtinByGuid = @{}
 try {
     $allBuiltins = Get-AzPolicyDefinition -Builtin -ErrorAction Stop
     foreach ($b in $allBuiltins) {
-        $bGuid = if ($b.PSObject.Properties.Name -contains "Name" -and $b.Name) {
-            $b.Name.ToLower()
+        $bName = Get-SafePropValue -Obj $b -PropName "Name"
+        $bId = Get-SafePropValue -Obj $b -PropName "PolicyDefinitionId"
+        $bGuid = if ($bName) {
+            [string]$bName
+        } elseif ($bId) {
+            ([string]$bId -split "/")[-1]
         } else {
-            (($b.PolicyDefinitionId -split "/")[-1]).ToLower()
+            ""
         }
-        $builtinByGuid[$bGuid] = $b
+        if ($bGuid) {
+            $builtinByGuid[$bGuid.ToLower()] = $b
+        }
     }
     Write-Host "Cached $($builtinByGuid.Count) built-in policy definitions." -ForegroundColor Cyan
 }
@@ -67,40 +96,36 @@ foreach ($row in $rows) {
                 Get-AzPolicyDefinition -Id "/providers/Microsoft.Authorization/policyDefinitions/$policyId" -ErrorAction Stop
             }
 
-            $props = if (($def.PSObject.Properties.Name -contains "Properties") -and $def.Properties) { $def.Properties } else { $def }
+            $nestedProps = Get-SafePropValue -Obj $def -PropName "Properties"
+            $props = if ($nestedProps) { $nestedProps } else { $def }
 
-            $isDeprecated = $false
-            if (($props.PSObject.Properties.Name -contains "Metadata") -and $props.Metadata) {
-                if ($props.Metadata.PSObject.Properties.Name -contains "deprecated") {
-                    $isDeprecated = [bool]$props.Metadata.deprecated
-                }
-            }
+            $displayName = [string](Get-SafePropValue -Obj $props -PropName "DisplayName")
+            $metadata = Get-SafePropValue -Obj $props -PropName "Metadata"
+            $isDeprecated = [bool](Get-SafePropValue -Obj $metadata -PropName "deprecated")
 
-            $paramsObj = if ($props.PSObject.Properties.Name -contains "Parameters") { $props.Parameters } else { $null }
-            $effectParam = if ($paramsObj -and ($paramsObj.PSObject.Properties.Name -contains "effect")) { $paramsObj.effect } else { $null }
+            $paramsObj = Get-SafePropValue -Obj $props -PropName "Parameters"
+            $effectParam = Get-SafePropValue -Obj $paramsObj -PropName "effect"
+            $allowedValues = Get-SafePropValue -Obj $effectParam -PropName "allowedValues"
 
-            $hasAllowedEffects = $effectParam -and ($effectParam.PSObject.Properties.Name -contains "allowedValues") -and $effectParam.allowedValues
+            $hasAllowedEffects = ($null -ne $allowedValues) -and (@($allowedValues).Count -gt 0)
             $allowedEffects = if ($hasAllowedEffects) {
-                ($effectParam.allowedValues -join ", ")
+                (@($allowedValues) -join ", ")
             } else {
                 "Fixed / No effect param"
             }
 
             $auditSupported = if ($hasAllowedEffects) {
-                ($effectParam.allowedValues -contains "Audit") -or ($effectParam.allowedValues -contains "AuditIfNotExists")
+                (@($allowedValues) -contains "Audit") -or (@($allowedValues) -contains "AuditIfNotExists")
             } else {
                 $true
             }
 
-            $otherParams = @()
-            if ($paramsObj) {
-                $otherParams = $paramsObj.PSObject.Properties.Name | Where-Object { $_ -ne "effect" }
-            }
+            $otherParams = @(Get-SafePropNames -Obj $paramsObj | Where-Object { $_ -ine "effect" })
 
             $results.Add([pscustomobject]@{
                 CIS_ID          = $row.CIS_Recommendation_ID
                 Policy_ID       = $policyId
-                Azure_Name      = $props.DisplayName
+                Azure_Name      = $displayName
                 Deprecated      = $isDeprecated
                 Allowed_Effects = $allowedEffects
                 Audit_Supported = $auditSupported
@@ -117,7 +142,7 @@ foreach ($row in $rows) {
                 Allowed_Effects = "Unknown"
                 Audit_Supported = $false
                 Required_Params = ""
-                Status          = "NOT_FOUND_IN_AZURE"
+                Status          = "NOT_FOUND_IN_AZURE ($($_.Exception.Message))"
             })
         }
     }
