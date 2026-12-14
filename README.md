@@ -25,6 +25,7 @@ Establish-CSI/
 │   ├── environments/               # Example tfvars for Sandbox (Phase 1 gate) & Platform (Phase 2)
 │   └── generated/                  # Auto-generated policy mapping tfvars from Python parser
 ├── scripts/
+│   ├── merge_all_benchmarks.py     # Merges Foundations JSON + Compute/AKS/DB Excel (.xlsx) files
 │   ├── parse_cis_v6.py             # Parses CIS Foundations v6.0.0 JSON -> CSV matrices + tfvars
 │   ├── Validate-BuiltinPolicies.ps1# Verifies Policy IDs against live Azure tenant & Audit support
 │   └── Export-PlatformCompliance.ps1# Phase 2 ARG export joined with CIS traceability IDs for GAP triage
@@ -47,21 +48,21 @@ Establish-CSI/
 ### Phase 1: Build Combined Baseline
 1. **Download CIS Files from JIRA** into `benchmarks/`:
    * `CIS Azure 6.0.json` + official CIS source file (to verify `6.1.1.2`, `6.1.2.9`, `6.1.2.10`).
-   * **Compute Services v2.0**, **AKS v2.0**, and **Database Services v2.0** attachments.
-2. **Generate Matrices & Custom-Policy Candidate List:**
+   * **Compute Services v2.0**, **AKS v2.0**, and **Database Services v2.0** Excel (`.xlsx`) files.
+2. **Inspect & Merge All 4 Benchmarks (Level 1 Only, Zero Extra Python Packages Needed):**
    ```bash
-   python scripts/parse_cis_v6.py --input "benchmarks/CIS Azure 6.0.json"
+   python scripts/merge_all_benchmarks.py --inspect
+   python scripts/merge_all_benchmarks.py
    ```
    This generates:
-   * `catalog/cis_v6_level1_traceability_matrix.csv` (all 74 L1 controls)
-   * `catalog/cis_combined_l1_catalogue.csv` (deduplicated)
+   * `catalog/combined_l1_traceability_matrix.csv` (all L1 controls across all 4 benchmarks)
+   * `catalog/combined_l1_consolidated.csv` (deduplicated across all 4 benchmarks)
    * `catalog/custom_policy_candidates.csv` (**list of controls needing built-in lookup or future custom policies**)
    * `catalog/non_policy_control_register.csv` (**non-Policy controls just listed**)
-   * `catalog/service_applicability_matrix.csv`
    * `infra/terraform/generated/policy_mappings.auto.tfvars.json`
 3. **Validate Built-in Policy IDs Against Live Azure Tenant:**
    ```powershell
-   ./scripts/Validate-BuiltinPolicies.ps1 -InputCsv "./catalog/cis_v6_level1_traceability_matrix.csv"
+   ./scripts/Validate-BuiltinPolicies.ps1 -InputCsv "./catalog/combined_l1_traceability_matrix.csv"
    ```
    Verify every Built-in Policy ID exists, is not deprecated, and supports `Audit`/`AuditIfNotExists`.
 4. **Add Single Combined Initiative to `management` Repo (`platform/`):**
