@@ -19,7 +19,27 @@ if (-not (Test-Path $InputCsv)) {
     throw "Traceability CSV not found at '$InputCsv'. Run scripts/merge_all_benchmarks.py first."
 }
 
-$rows = Import-Csv -Path $InputCsv
+$rows = @(Import-Csv -Path $InputCsv)
+Write-Host "Loaded $($rows.Count) rows from $InputCsv" -ForegroundColor Cyan
+
+Write-Host "Fetching Azure Built-in Policy definitions (single batch call)..." -ForegroundColor Cyan
+$builtinByGuid = @{}
+try {
+    $allBuiltins = Get-AzPolicyDefinition -Builtin -ErrorAction Stop
+    foreach ($b in $allBuiltins) {
+        $bGuid = if ($b.PSObject.Properties.Name -contains "Name" -and $b.Name) {
+            $b.Name.ToLower()
+        } else {
+            (($b.PolicyDefinitionId -split "/")[-1]).ToLower()
+        }
+        $builtinByGuid[$bGuid] = $b
+    }
+    Write-Host "Cached $($builtinByGuid.Count) built-in policy definitions." -ForegroundColor Cyan
+}
+catch {
+    Write-Warning "Batch fetch failed ($($_.Exception.Message)). Falling back to per-policy lookup."
+}
+
 $results = [System.Collections.Generic.List[object]]::new()
 
 foreach ($row in $rows) {
@@ -40,7 +60,13 @@ foreach ($row in $rows) {
     $policyIds = $row.Policy_IDs -split ";" | ForEach-Object { $_.Trim() } | Where-Object { $_ }
     foreach ($policyId in $policyIds) {
         try {
-            $def = Get-AzPolicyDefinition -Id "/providers/Microsoft.Authorization/policyDefinitions/$policyId" -ErrorAction Stop
+            $lookupKey = $policyId.ToLower()
+            $def = if ($builtinByGuid.ContainsKey($lookupKey)) {
+                $builtinByGuid[$lookupKey]
+            } else {
+                Get-AzPolicyDefinition -Id "/providers/Microsoft.Authorization/policyDefinitions/$policyId" -ErrorAction Stop
+            }
+
             $props = if (($def.PSObject.Properties.Name -contains "Properties") -and $def.Properties) { $def.Properties } else { $def }
 
             $isDeprecated = $false
@@ -98,7 +124,7 @@ foreach ($row in $rows) {
 }
 
 $results | Export-Csv -Path $OutputCsv -NoTypeInformation -Encoding UTF8
-Write-Host "Validation report written to $OutputCsv" -ForegroundColor Green
+Write-Host "Validation report written to $OutputCsv ($($results.Count) rows)" -ForegroundColor Green
 $results | Where-Object {
     $_.Status -notin @("VALID", "Non_Policy_Control", "Custom_Policy_Candidate_Or_Lookup", "Needs_Lookup_Or_NonPolicy")
 } | Format-Table -AutoSize
