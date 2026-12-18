@@ -28,6 +28,7 @@ Establish-CSI/
 │   ├── merge_all_benchmarks.py     # Merges Foundations JSON + Compute/AKS/DB Excel (.xlsx) files
 │   ├── parse_cis_v6.py             # Parses CIS Foundations v6.0.0 JSON -> CSV matrices + tfvars
 │   ├── Validate-BuiltinPolicies.ps1# Verifies Policy IDs against live Azure tenant & Audit support
+│   ├── export_to_foundation_management.py # Generates foundation_management Initiative JSON (Audit-only)
 │   └── Export-PlatformCompliance.ps1# Phase 2 ARG export joined with CIS traceability IDs for GAP triage
 ├── tests/
 │   └── test_parse_cis_v6.py        # Unit tests for CIS parser & classification
@@ -65,9 +66,12 @@ Establish-CSI/
    ./scripts/Validate-BuiltinPolicies.ps1 -InputCsv "./catalog/combined_l1_traceability_matrix.csv"
    ```
    Verify every Built-in Policy ID exists, is not deprecated, and supports `Audit`/`AuditIfNotExists`.
-4. **Add Single Combined Initiative to `management` Repo (`platform/`):**
-   * Copy the validated built-in policy list into your **`management` repo under `platform/`** (following its existing policy/initiative folder structure).
-   * Deploy to **Sandbox/Test** first via the `management` repo pipeline and verify **zero preventive effects** (**Phase 1 Exit Gate**).
+4. **Generate & Add Single Combined Initiative to `foundation_management` Repo:**
+   ```bash
+   python scripts/export_to_foundation_management.py
+   ```
+   * Copy `exports/CIS-Combined-L1-Audit.json` into `foundation_management/config/policyDefinition_sets/CIS-Combined-L1-Audit.json` and merge **PR 1** to `main` first (`policy_sets.tf` creates the Initiative).
+   * In **PR 2**, assign the Initiative under `mg-sandboxes` in `foundation_management/config/policies/assignments.yaml` (`enforce: false`) to validate zero preventive effects (**Phase 1 Exit Gate**).
 
 ### Phase 2: Platform Audit & GAP Analysis
 5. **Assign Baseline to Platform via `management` Repo Pipeline:**
